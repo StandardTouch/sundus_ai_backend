@@ -38,6 +38,90 @@ function getSearchKeyword(fullName: string): string {
   return cleaned || englishPart;
 }
 
+/**
+ * Helper to extract Arabic brand keyword without generic "ساعات" word
+ */
+function getArabicBrandKeyword(fullName: string): string {
+  const parts = fullName.split("/");
+  const arabicPart = parts.length > 1 ? parts[1].trim() : "";
+  return arabicPart.replace(/ساعات/g, "").trim();
+}
+
+/**
+ * Resolve a brand from either an explicit payload (e.g. "brand_77", "brand_coach")
+ * or a list reply title / user text (e.g. "Aston Martin Watches", "Aston Martin Watches\nExplore...",
+ * "Coach Watches / ساعات كو", or "Show me aston martin watches").
+ */
+function findMatchingBrand(
+  input: string,
+  allBrands: Array<{ id: number; name: string; img?: string }>
+): { id: number; name: string; img?: string } | undefined {
+  const trimmed = (input || "").trim();
+  if (!trimmed || allBrands.length === 0) {
+    return undefined;
+  }
+
+  if (trimmed.startsWith("brand_")) {
+    const idStr = trimmed.replace("brand_", "");
+    const parsedId = parseInt(idStr, 10);
+
+    if (!isNaN(parsedId)) {
+      const byId = allBrands.find((b) => b.id === parsedId);
+      if (byId) return byId;
+    }
+
+    const normalizedIdKeyword = idStr.toLowerCase().replace(/_/g, " ").trim();
+    if (normalizedIdKeyword) {
+      const byName = allBrands.find((b) => b.name.toLowerCase().includes(normalizedIdKeyword));
+      if (byName) return byName;
+    }
+  }
+
+  const firstLine = trimmed.split(/\r?\n/)[0].trim().toLowerCase();
+  const fullLower = trimmed.toLowerCase();
+
+  // Pass 1: Exact or WhatsApp-truncated list-row title match (max 24 chars in WhatsApp lists)
+  for (const brand of allBrands) {
+    const fullName = brand.name.toLowerCase().trim();
+    const enClean = getCleanBrandName(brand.name, "en").toLowerCase();
+    const arClean = getCleanBrandName(brand.name, "ar").toLowerCase();
+
+    if (firstLine === fullName || firstLine === enClean || (arClean && firstLine === arClean)) {
+      return brand;
+    }
+
+    if (
+      firstLine.length >= 4 &&
+      (fullName.startsWith(firstLine) || enClean.startsWith(firstLine) || (arClean && arClean.startsWith(firstLine)))
+    ) {
+      return brand;
+    }
+  }
+
+  // Pass 2: Distinct brand keyword match (longest keyword first so e.g. "aston martin" wins cleanly)
+  const brandsByKeywordLen = [...allBrands].sort(
+    (a, b) => getSearchKeyword(b.name).length - getSearchKeyword(a.name).length
+  );
+
+  for (const brand of brandsByKeywordLen) {
+    const enKeyword = getSearchKeyword(brand.name).toLowerCase();
+    const arKeyword = getArabicBrandKeyword(brand.name).toLowerCase();
+
+    if (enKeyword.length >= 2 && (firstLine.includes(enKeyword) || fullLower.includes(enKeyword))) {
+      return brand;
+    }
+
+    if (arKeyword.length >= 2 && (firstLine.includes(arKeyword) || fullLower.includes(arKeyword))) {
+      return brand;
+    }
+  }
+
+  return undefined;
+}
+
+const COMPLEX_QUERY_PATTERN =
+  /\b(under|below|above|over|between|less than|more than|cheapest|affordable|price|cost|sar|riyal|warranty|return|policy|refund|exchange|branch|branches|location|store|available|stock|how|when|where|why|what)\b|[?؟]|ريال|سعر|ضمان|استرجاع|استبدال|فرع|فروع|أرخص|ارخص|أقل|اقل/i;
+
 export class BrowseWatchesStep {
   private aisensyService: AISensyService;
 
@@ -122,6 +206,49 @@ export class BrowseWatchesStep {
   }
 
   /**
+   * Handle brand selection when user is in BROWSE_CATALOG step.
+   * For interactive list replies (including AiSensy webhooks where only text/title is sent),
+   * resolves the brand and displays its watches.
+   * For free-text messages, only handles if it cleanly matches a brand (without extra filters/questions),
+   * otherwise returns handled: false so the AI Assistant can answer.
+   */
+  async handleBrandSelectionIfMatched(
+    phoneNumber: string,
+    input: string,
+    language: SupportedLanguage = "en",
+    isButtonClick: boolean = false
+  ): Promise<FlowStepResult> {
+    if (!isButtonClick && COMPLEX_QUERY_PATTERN.test(input)) {
+      return { success: true, handled: false };
+    }
+
+    try {
+      const brandResponse = await alhomaidhiProductAPI.listBrands();
+      const allBrands = brandResponse.message || [];
+      const matchedBrand = findMatchingBrand(input, allBrands);
+
+      if (!matchedBrand) {
+        if (!isButtonClick) {
+          return { success: true, handled: false };
+        }
+        // Button/list reply didn't match a known brand; fall back to handleBrandSelection
+        return this.sendWatchesForBrand(phoneNumber, input, undefined, language);
+      }
+
+      return this.sendWatchesForBrand(phoneNumber, input, matchedBrand, language);
+    } catch (error: any) {
+      logger.error("[Flow:BrowseWatchesStep] Error in handleBrandSelectionIfMatched", {
+        error: error.message,
+        input,
+      });
+      if (!isButtonClick) {
+        return { success: true, handled: false };
+      }
+      return this.handleBrandSelection(phoneNumber, input, language);
+    }
+  }
+
+  /**
    * Handle user selection of a brand and fetch its products
    */
   async handleBrandSelection(
@@ -129,33 +256,51 @@ export class BrowseWatchesStep {
     payload: string,
     language: SupportedLanguage = "en"
   ): Promise<FlowStepResult> {
+    try {
+      const brandResponse = await alhomaidhiProductAPI.listBrands();
+      const allBrands = brandResponse.message || [];
+      const matchedBrand = findMatchingBrand(payload, allBrands);
+
+      return this.sendWatchesForBrand(phoneNumber, payload, matchedBrand, language);
+    } catch (error: any) {
+      const isAr = language === "ar";
+      logger.error("[Flow:BrowseWatchesStep] Error fetching products", { error: error.message, payload });
+
+      const fallbackText = isAr
+        ? "حدث خطأ أثناء تحميل الساعات، يرجى المحاولة مرة أخرى."
+        : "An error occurred while loading watches. Please try again.";
+
+      await this.aisensyService.sendQuickReplyMessage(phoneNumber, fallbackText, [
+        { text: isAr ? "ماركات أخرى" : "Other Brands", payload: "menu_browse_catalog" },
+        { text: isAr ? "القائمة الرئيسية" : "Main Menu", payload: "menu_main" },
+      ]);
+
+      return {
+        success: false,
+        handled: true,
+        messageSent: true,
+        nextStep: "BROWSE_CATALOG",
+        error: error.message,
+      };
+    }
+  }
+
+  /**
+   * Fetch and send watches for a resolved brand
+   */
+  private async sendWatchesForBrand(
+    phoneNumber: string,
+    payload: string,
+    matchedBrand: { id: number; name: string; img?: string } | undefined,
+    language: SupportedLanguage = "en"
+  ): Promise<FlowStepResult> {
     const isAr = language === "ar";
 
     try {
-      // 1. Fetch available brands to resolve exact brand ID and name
-      const brandResponse = await alhomaidhiProductAPI.listBrands();
-      const allBrands = brandResponse.message || [];
-
-      let matchedBrand: { id: number; name: string } | undefined;
-
-      if (payload.startsWith("brand_")) {
-        const idStr = payload.replace("brand_", "");
-        const parsedId = parseInt(idStr, 10);
-
-        if (!isNaN(parsedId)) {
-          matchedBrand = allBrands.find((b) => b.id === parsedId);
-        } else {
-          const keyword = idStr.toLowerCase().replace(/_/g, " ");
-          matchedBrand = allBrands.find((b) => b.name.toLowerCase().includes(keyword));
-        }
-      } else {
-        const keyword = payload.toLowerCase().trim();
-        matchedBrand = allBrands.find((b) => b.name.toLowerCase().includes(keyword));
-      }
-
       const brandId = matchedBrand?.id;
-      const brandFullName = matchedBrand?.name || payload.replace(/^brand_/i, "").replace(/_/g, " ");
-      const searchKeyword = matchedBrand ? getSearchKeyword(matchedBrand.name) : brandFullName;
+      const firstLine = payload.split(/\r?\n/)[0].trim();
+      const brandFullName = matchedBrand?.name || firstLine.replace(/^brand_/i, "").replace(/_/g, " ");
+      const searchKeyword = matchedBrand ? getSearchKeyword(matchedBrand.name) : getSearchKeyword(brandFullName);
       const displayBrandName = matchedBrand ? getCleanBrandName(matchedBrand.name, language) : brandFullName;
 
       logger.info("[Flow:BrowseWatchesStep] Resolved brand details", {
@@ -166,13 +311,21 @@ export class BrowseWatchesStep {
         displayBrandName,
       });
 
-      // 2. Search products
-      const productResponse = await alhomaidhiProductAPI.searchProducts(searchKeyword, {
+      // 2. Search products (with brand_filter fallback if keyword+filter returns empty)
+      let productResponse = await alhomaidhiProductAPI.searchProducts(searchKeyword, {
         brand_filter: brandId,
         per_page: 3,
       });
 
-      const products = productResponse.message || [];
+      let products = productResponse.message || [];
+
+      if ((!Array.isArray(products) || products.length === 0) && brandId) {
+        productResponse = await alhomaidhiProductAPI.searchProducts("", {
+          brand_filter: brandId,
+          per_page: 3,
+        });
+        products = productResponse.message || [];
+      }
 
       if (!Array.isArray(products) || products.length === 0) {
         const notFoundText = isAr

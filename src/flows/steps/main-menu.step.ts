@@ -127,21 +127,33 @@ export class MainMenuStep {
   async handleResponse(phoneNumber: string, action: FlowAction, language: SupportedLanguage = "en"): Promise<FlowStepResult> {
     const payload = (action.payload || "").toLowerCase().trim();
     const rawText = (action.rawText || "").toLowerCase().trim();
+    const firstLine = rawText.split(/\r?\n/)[0].trim();
+    const isButton = action.type === "BUTTON_CLICK";
 
     logger.info("[Flow:MainMenuStep] Handling selection", { phoneNumber, payload, rawText, language });
 
     // 0. Return to Main Menu
-    if (payload === "menu_main" || rawText === "menu" || rawText === "main menu" || rawText === "0") {
+    if (
+      payload === "menu_main" ||
+      firstLine === "menu" ||
+      firstLine === "main menu" ||
+      firstLine === "القائمة الرئيسية" ||
+      firstLine === "القائمة" ||
+      firstLine === "0"
+    ) {
       return this.sendMenu(phoneNumber, language);
     }
 
     // 1. Order Tracking
     if (
       payload === "menu_track_order" ||
-      payload.includes("track") ||
-      rawText.includes("track") ||
-      rawText.includes("تتبع") ||
-      rawText === "1"
+      firstLine === "track my orders" ||
+      firstLine === "track orders" ||
+      firstLine === "track" ||
+      firstLine === "orders" ||
+      firstLine === "تتبع الطلبات" ||
+      firstLine === "1" ||
+      (isButton && (payload.includes("track") || rawText.includes("track") || rawText.includes("تتبع")))
     ) {
       return orderTrackingStep.sendOrderTracking(phoneNumber, language);
     }
@@ -149,11 +161,14 @@ export class MainMenuStep {
     // 2. Browse Catalog
     if (
       payload === "menu_browse_catalog" ||
-      payload.includes("browse") ||
-      rawText.includes("browse") ||
-      rawText.includes("ساعات") ||
-      rawText.includes("تصفح") ||
-      rawText === "2"
+      firstLine === "browse watches" ||
+      firstLine === "browse" ||
+      firstLine === "watches" ||
+      firstLine === "brands" ||
+      firstLine === "تصفح الساعات" ||
+      firstLine === "تصفح" ||
+      firstLine === "2" ||
+      (isButton && (payload.includes("browse") || rawText.includes("browse") || rawText.includes("تصفح")))
     ) {
       return browseWatchesStep.sendBrandList(phoneNumber, language);
     }
@@ -161,12 +176,13 @@ export class MainMenuStep {
     // 3. Store Locations
     if (
       payload === "menu_store_locations" ||
-      payload.includes("location") ||
-      rawText.includes("location") ||
-      rawText.includes("store") ||
-      rawText.includes("فروع") ||
-      rawText.includes("معارض") ||
-      rawText === "3"
+      firstLine === "store locations" ||
+      firstLine === "locations" ||
+      firstLine === "stores" ||
+      firstLine === "فروعنا ومعارضنا" ||
+      firstLine === "الفروع" ||
+      firstLine === "3" ||
+      (isButton && (payload.includes("location") || rawText.includes("location") || rawText.includes("store") || rawText.includes("فروع") || rawText.includes("معارض")))
     ) {
       return locationsStep.sendLocations(phoneNumber, language);
     }
@@ -174,12 +190,12 @@ export class MainMenuStep {
     // 4. Customer Support
     if (
       payload === "menu_support" ||
-      payload.includes("support") ||
-      rawText.includes("support") ||
-      rawText.includes("agent") ||
-      rawText.includes("خدمة") ||
-      rawText.includes("عملاء") ||
-      rawText === "4"
+      firstLine === "customer support" ||
+      firstLine === "support" ||
+      firstLine === "agent" ||
+      firstLine === "خدمة العملاء" ||
+      firstLine === "4" ||
+      (isButton && (payload.includes("support") || rawText.includes("support") || rawText.includes("agent") || rawText.includes("خدمة") || rawText.includes("عملاء")))
     ) {
       return supportStep.sendSupport(phoneNumber, language);
     }

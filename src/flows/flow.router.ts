@@ -53,48 +53,67 @@ export class FlowRouter {
     ).trim();
 
     // 3. Fallback / Normalized payload detection from text if payload is not explicit
+    // Only match exact menu option titles / short commands so brand names (e.g. "Aston Martin Watches")
+    // and free-text queries (e.g. "Show me aston martin watches") are never hijacked back to the menu.
     let resolvedPayload = explicitPayload;
     const lowerText = rawText.toLowerCase();
+    const firstLine = lowerText.split(/\r?\n/)[0].trim();
 
     if (!resolvedPayload) {
       if (
-        lowerText.includes("track") ||
-        lowerText.includes("order") ||
-        lowerText.includes("تتبع") ||
-        lowerText.includes("طلبات")
+        firstLine === "main menu" ||
+        firstLine === "menu" ||
+        firstLine === "0" ||
+        firstLine === "القائمة الرئيسية" ||
+        firstLine === "القائمة" ||
+        firstLine === "قائمة"
+      ) {
+        resolvedPayload = "menu_main";
+      } else if (
+        firstLine === "track my orders" ||
+        firstLine === "track orders" ||
+        firstLine === "track order" ||
+        firstLine === "track" ||
+        firstLine === "orders" ||
+        firstLine === "order" ||
+        firstLine === "تتبع الطلبات" ||
+        firstLine === "تتبع"
       ) {
         resolvedPayload = "menu_track_order";
       } else if (
-        lowerText.includes("browse") ||
-        lowerText.includes("watch") ||
-        lowerText.includes("catalog") ||
-        lowerText.includes("ساعات") ||
-        lowerText.includes("تصفح")
+        firstLine === "browse watches" ||
+        firstLine === "browse" ||
+        firstLine === "other brands" ||
+        firstLine === "brands" ||
+        firstLine === "watches" ||
+        firstLine === "watch" ||
+        firstLine === "catalog" ||
+        firstLine === "تصفح الساعات" ||
+        firstLine === "تصفح" ||
+        firstLine === "ماركات أخرى" ||
+        firstLine === "ماركات اخرى"
       ) {
         resolvedPayload = "menu_browse_catalog";
       } else if (
-        lowerText.includes("location") ||
-        lowerText.includes("store") ||
-        lowerText.includes("branch") ||
-        lowerText.includes("فروع") ||
-        lowerText.includes("معارض")
+        firstLine === "store locations" ||
+        firstLine === "locations" ||
+        firstLine === "location" ||
+        firstLine === "stores" ||
+        firstLine === "store" ||
+        firstLine === "branches" ||
+        firstLine === "فروعنا ومعارضنا" ||
+        firstLine === "الفروع" ||
+        firstLine === "المعارض"
       ) {
         resolvedPayload = "menu_store_locations";
       } else if (
-        lowerText.includes("support") ||
-        lowerText.includes("agent") ||
-        lowerText.includes("customer") ||
-        lowerText.includes("خدمة") ||
-        lowerText.includes("عملاء")
+        firstLine === "customer support" ||
+        firstLine === "support" ||
+        firstLine === "agent" ||
+        firstLine === "help" ||
+        firstLine === "خدمة العملاء"
       ) {
         resolvedPayload = "menu_support";
-      } else if (
-        lowerText.includes("main menu") ||
-        lowerText === "menu" ||
-        lowerText === "0" ||
-        lowerText.includes("القائمة")
-      ) {
-        resolvedPayload = "menu_main";
       } else {
         resolvedPayload = rawText;
       }
@@ -209,12 +228,22 @@ export class FlowRouter {
     }
 
     // 10. Brand Selection in Browse Watches
-    if (
-      action.payload.startsWith("brand_") ||
-      session.currentStep === "BROWSE_CATALOG"
-    ) {
-      if (action.payload.startsWith("brand_")) {
-        return browseWatchesStep.handleBrandSelection(phoneNumber, action.payload, currentLang);
+    if (action.payload.startsWith("brand_")) {
+      return browseWatchesStep.handleBrandSelection(phoneNumber, action.payload, currentLang);
+    }
+
+    if (session.currentStep === "BROWSE_CATALOG") {
+      const brandInput = action.payload || action.rawText || "";
+      if (brandInput) {
+        const brandResult = await browseWatchesStep.handleBrandSelectionIfMatched(
+          phoneNumber,
+          brandInput,
+          currentLang,
+          isButtonClick
+        );
+        if (brandResult.handled) {
+          return brandResult;
+        }
       }
     }
 
